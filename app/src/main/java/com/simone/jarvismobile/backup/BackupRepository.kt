@@ -15,7 +15,7 @@ import com.simone.jarvismobile.core.backup.BackupPathSafety
 import com.simone.jarvismobile.core.backup.retentionRef
 import com.simone.jarvismobile.core.backup.BackupStatus
 import com.simone.jarvismobile.core.backup.EntryKind
-import com.simone.jarvismobile.core.backup.Incremental
+import com.simone.jarvismobile.core.backup.IncrementalPayloadWriter
 import com.simone.jarvismobile.core.backup.ManifestAuthentication
 import com.simone.jarvismobile.core.backup.ManifestCodec
 import com.simone.jarvismobile.core.backup.Retention
@@ -36,7 +36,6 @@ import java.io.File
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Locale
-import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import javax.inject.Inject
@@ -261,7 +260,6 @@ class BackupRepository @Inject constructor(
         _state.value = _state.value.copy(running = true, lastError = null)
         try {
             val previous = latestManifest()
-            val prevHashes = previous?.fileHashes().orEmpty()
             val sources = collectSources()
 
             val id = "backup-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(System.currentTimeMillis())
@@ -271,6 +269,13 @@ class BackupRepository @Inject constructor(
             var total = 0L
             val plainZip = File(dir, "payload.zip")
             ZipOutputStream(plainZip.outputStream().buffered()).use { zip ->
+                val payload = IncrementalPayloadWriter(previous, id, zip) { sourceId ->
+                    val archive = File(File(root, sourceId), "backup.enc")
+                    // Restore needs both files. This is a local availability check;
+                    // restore still performs the full archive/per-file verification.
+                    archive.isFile && archive.canRead() && archive.length() > 0 &&
+                        readManifest(sourceId)?.id == sourceId
+                }
                 for (s in sources) {
                     if (s.kind == EntryKind.MANIFEST_ONLY) {
                         entries += BackupEntry(
@@ -283,17 +288,7 @@ class BackupRepository @Inject constructor(
                     val data = s.bytes ?: continue
                     val hash = sha256(data)
                     total += data.size
-                    if (prevHashes[s.relPath] == hash) {
-                        // Unchanged: reference the backup that actually holds the bytes.
-                        val prevEntry = previous?.entries?.firstOrNull { it.relPath == s.relPath }
-                        val storedIn = prevEntry?.storedInBackupId?.ifBlank { previous.id } ?: previous?.id.orEmpty()
-                        entries += BackupEntry(s.relPath, s.relPath, data.size.toLong(), hash, storedInBackupId = storedIn)
-                    } else {
-                        zip.putNextEntry(ZipEntry(s.relPath))
-                        zip.write(data)
-                        zip.closeEntry()
-                        entries += BackupEntry(s.relPath, s.relPath, data.size.toLong(), hash)
-                    }
+                    entries += payload.addFile(s.relPath, data, hash)
                 }
             }
 
