@@ -3152,7 +3152,13 @@ class SessionCoordinator @Inject constructor(
 
     /** Stops ONE queued answer (notification «Annulla»): other turns, including newer ones, are untouched. */
     fun cancelTurn(taskId: String) {
-        if (turns.stop(taskId)) router.cancel()
+        turnRunner.stop(taskId) {
+            // Snapshot the ID while this task still owns the session lane. Never cancel the engine
+            // of the running answer merely because a different queued task was stopped.
+            val requestId = remoteChatState.activeRequestId
+            requestId?.let(remoteAiEngine::cancel)
+            router.cancel()
+        }
     }
 
     // --- Diagnostics helpers --------------------------------------------
