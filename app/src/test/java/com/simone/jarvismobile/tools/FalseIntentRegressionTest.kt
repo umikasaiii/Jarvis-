@@ -154,7 +154,7 @@ class FalseIntentRegressionTest {
     @Test fun newConversationClearsEveryPendingQuestion() {
         val c = sourceOf("audio/SessionCoordinator.kt")
         val reset = c.substringAfter("fun newConversation()").substringBefore("offeredFacts.clear()")
-        listOf("pendingSlot = null", "lastAskedSlot = null", "pendingConfirmation = null", "pendingPick = null").forEach {
+        listOf("pendingSlot = null", "lastAskedSlot = null", "pendingConfirmation.clear()", "conversationalEngine.reset()", "pendingPick = null").forEach {
             assertTrue(it, reset.contains(it))
         }
     }
