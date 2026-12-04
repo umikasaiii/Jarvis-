@@ -257,7 +257,9 @@ class BackupRepository @Inject constructor(
     )
 
     /** Runs a full backup pass; returns the manifest or null on failure. */
-    suspend fun runBackup(): BackupManifest? = withContext(Dispatchers.IO) {
+    suspend fun runBackup(): BackupManifest? = runBackup(pruneAfterWrite = true)
+
+    private suspend fun runBackup(pruneAfterWrite: Boolean): BackupManifest? = withContext(Dispatchers.IO) {
         _state.value = _state.value.copy(running = true, lastError = null)
         try {
             val previous = latestManifest()
@@ -318,11 +320,11 @@ class BackupRepository @Inject constructor(
             // (if any) so it survives an uninstall and can be restored from there.
             runCatching { external.mirror(dir) }
 
-            applyRetention()
-            // Apply the same grandfather-father-son retention to the destination
-            // folder, over its OWN contents — never over the internal set, or a
-            // first backup after a reinstall would wipe the surviving copies.
-            runCatching { pruneExternal() }
+            if (pruneAfterWrite) {
+                applyRetention()
+                // Use the destination's OWN contents, not the internal set.
+                runCatching { pruneExternal() }
+            }
             refreshState()
             Log.i(TAG, "backup_done id=$id entries=${entries.size} size=$total")
             manifest
@@ -488,7 +490,10 @@ class BackupRepository @Inject constructor(
         // restore() unmodified too, since runBackup() no longer swallows
         // CancellationException (§7) and this call is no longer wrapped in
         // anything that would.
-        val safetyBackup = runBackup()
+        // A new snapshot may supersede this restore's selected archives in
+        // the retention buckets. Do not prune inputs between verification and
+        // extraction; leave ordinary pruning to the next regular backup.
+        val safetyBackup = runBackup(pruneAfterWrite = false)
         if (safetyBackup == null) {
             publishDiagnostic(id, manifestAccepted = true, compatibility = compatibility, checksumsVerified = true, failedAtStage = "safety_backup")
             Log.w(TAG, "restore_refused id=$id reason=safety_backup_failed")
