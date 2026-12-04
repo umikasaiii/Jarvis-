@@ -12,6 +12,7 @@ import com.simone.jarvismobile.core.document.DocumentSource
 import com.simone.jarvismobile.core.document.DocumentStatus
 import com.simone.jarvismobile.core.document.HybridDocumentRetriever
 import com.simone.jarvismobile.core.document.ImportFailure
+import com.simone.jarvismobile.core.document.commitDocument
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
@@ -134,6 +135,50 @@ class DocumentPipelineInstrumentedTest {
         assertEquals(chunks.map { it.id }.toSet(), back.map { it.id }.toSet())
         val hit = DocumentRetrieval.select("cambio olio", HybridDocumentRetriever(back)).first()
         assertEquals(1, hit.chunk.page)
+    }
+
+    @Test fun sqliteRejectingReadyDoesNotPublishAReadyCard() = runBlocking {
+        val dao = db.documentDao()
+        val pending = record("write_failure_fixture", "Fixture.txt", DocumentStatus.INDEXING)
+        dao.upsertDocument(pending.toEntity())
+        db.openHelper.writableDatabase.execSQL(
+            """
+            CREATE TRIGGER reject_fixture_ready BEFORE INSERT ON documents
+            WHEN NEW.id = 'write_failure_fixture' AND NEW.status = 'READY'
+            BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END
+            """.trimIndent(),
+        )
+        var visible = pending
+        var failureReported = false
+        val saved = commitDocument(
+            record = pending.copy(status = DocumentStatus.READY),
+            write = { dao.upsertDocument(it.toEntity()) },
+            publish = { visible = it },
+            onWriteFailure = { failureReported = true },
+        )
+        assertFalse(saved)
+        assertTrue(failureReported)
+        db.close()
+        db = open()
+        assertEquals(visible.status.name, db.documentDao().findById(pending.id)?.status)
+        assertEquals(DocumentStatus.INDEXING, visible.status)
+    }
+
+    @Test fun cancellingPartialImportDoesNotEraseCommittedReadyDocumentOrItsChunks() = runBlocking {
+        val dao = db.documentDao()
+        val parsed = DocumentTextExtractors.extract(context, "committed_fixture", "Fixture.pdf", "application/pdf", textPdf("Test di persistenza"))
+        val chunks = DocumentChunker.chunk(parsed, "Fixture.pdf")
+        dao.upsertDocument(record("committed_fixture", "Fixture.pdf").toEntity())
+        dao.upsertChunks(chunks.map { it.toEntity() })
+        dao.upsertDocument(record("partial_fixture", "Partial.pdf", DocumentStatus.INDEXING).toEntity())
+        dao.upsertChunks(chunks.map { it.copy(id = "partial_${it.id}", documentId = "partial_fixture").toEntity() })
+
+        dao.discardPartialImport("committed_fixture")
+        dao.discardPartialImport("partial_fixture")
+        assertEquals(DocumentStatus.READY.name, dao.findById("committed_fixture")?.status)
+        assertEquals(chunks.map { it.id }.toSet(), dao.readyChunks().map { it.id }.toSet())
+        assertNull(dao.findById("partial_fixture"))
+        assertTrue(dao.chunksFor(listOf("partial_fixture")).isEmpty())
     }
 
     @Test fun deletingADocumentRemovesItsPassagesFromTheIndex() = runBlocking {

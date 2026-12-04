@@ -12,6 +12,7 @@ import com.simone.jarvismobile.core.document.DocumentKind
 import com.simone.jarvismobile.core.document.DocumentSampler
 import com.simone.jarvismobile.core.document.EvidenceBlock
 import com.simone.jarvismobile.core.document.ImportFailure
+import com.simone.jarvismobile.core.document.commitDocument
 import com.simone.jarvismobile.core.document.ImportRecovery
 import com.simone.jarvismobile.core.document.PassageSanitizer
 import com.simone.jarvismobile.core.document.DocumentRecord
@@ -29,14 +30,17 @@ import com.simone.jarvismobile.memory.VaultRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -115,28 +119,21 @@ class DocumentImportManager @Inject constructor(
      */
     fun import(uri: Uri, saveToVault: Boolean, force: Boolean = false, folder: String = ""): String {
         val id = UUID.randomUUID().toString()
-        val job = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             runImport(id, uri, saveToVault, force, folder)
         }
         jobs[id] = job
-        job.invokeOnCompletion { jobs.remove(id) }
+        job.invokeOnCompletion { jobs.remove(id, job) }
+        job.start()
         return id
     }
 
     /** Uses the already-indexed copy instead of importing the duplicate again. */
     fun useExisting() { _duplicate.value = null }
 
-    /** Cancels an in-flight import and removes its partial record. */
+    /** Cancels an in-flight import without turning a completed import into a delete. */
     fun cancel(id: String) {
-        jobs.remove(id)?.cancel()
-        scope.launch {
-            runCatching {
-                dao.deleteChunks(id)
-                dao.deleteDocument(id)
-            }
-            rebuildRetriever()
-            refresh()
-        }
+        jobs[id]?.cancel()
     }
 
     /** Removes a document and its passages entirely (the original file is left). */
@@ -224,16 +221,16 @@ class DocumentImportManager @Inject constructor(
             tags = listOfNotNull(folder.trim().takeIf { it.isNotBlank() }?.let { "$DOCUMENT_FOLDER_TAG$it" }),
             source = if (saveToVault) DocumentSource.VAULT_IMPORT else DocumentSource.CHAT_ATTACHMENT,
         )
-        persist(record)
-
+        var committedReady = false
         try {
+            requirePersist(record)
             // Reject what can never work BEFORE reading a single byte: unsupported format, or a
             // declared size over the limit.
             val kind = DocumentFormatPolicy.kindOf(displayName, mime)
             DocumentFormatPolicy.checkMetadata(displayName, mime, declaredSize)?.let { fail(record, it); return }
 
             // COPYING: read the bytes once (bounded) and copy to app-private store.
-            record = record.copy(status = DocumentStatus.COPYING); persist(record)
+            record = record.copy(status = DocumentStatus.COPYING); requirePersist(record)
             val bytes = readBytes(uri)
             if (bytes == null) { fail(record, ImportFailure.UNREADABLE); return }
             DocumentFormatPolicy.checkBytes(kind ?: DocumentKind.TEXT, bytes)?.let { fail(record, it); return }
@@ -276,11 +273,12 @@ class DocumentImportManager @Inject constructor(
             // kept as an attachment (no text) and marked ready directly.
             val ocrText = if (mime.startsWith("image/")) {
                 if (settings.docOcrImages.first()) {
-                    record = record.copy(status = DocumentStatus.PARSING); persist(record)
+                    record = record.copy(status = DocumentStatus.PARSING); requirePersist(record)
                     withContext(Dispatchers.Default) { ImageOcr.recognize(bytes) }
                 } else {
                     record = record.copy(status = DocumentStatus.READY, modifiedAt = System.currentTimeMillis())
-                    persist(record)
+                    requirePersist(record)
+                    committedReady = true
                     return
                 }
             } else {
@@ -291,7 +289,8 @@ class DocumentImportManager @Inject constructor(
             val parsed = if (ocrText != null) {
                 if (ocrText.isBlank()) {
                     record = record.copy(status = DocumentStatus.READY, modifiedAt = System.currentTimeMillis())
-                    persist(record)
+                    requirePersist(record)
+                    committedReady = true
                     return
                 }
                 ParsedDocument(
@@ -301,7 +300,7 @@ class DocumentImportManager @Inject constructor(
                     metadata = ParsedMetadata(title = displayName.substringBeforeLast('.')),
                 )
             } else {
-                record = record.copy(status = DocumentStatus.PARSING); persist(record)
+                record = record.copy(status = DocumentStatus.PARSING); requirePersist(record)
                 coroutineContext.ensureActive()
                 withContext(Dispatchers.Default) {
                     when {
@@ -342,13 +341,14 @@ class DocumentImportManager @Inject constructor(
             // attachment (kept and citable by name, but not searched).
             if (!settings.docAutoIndex.first()) {
                 record = record.copy(status = DocumentStatus.READY, modifiedAt = System.currentTimeMillis())
-                persist(record)
+                requirePersist(record)
+                committedReady = true
                 classifyInBackground(id, parsed)
                 return
             }
 
             // INDEXING
-            record = record.copy(status = DocumentStatus.INDEXING); persist(record)
+            record = record.copy(status = DocumentStatus.INDEXING); requirePersist(record)
             coroutineContext.ensureActive()
             val chunks = withContext(Dispatchers.Default) { DocumentChunker.chunk(parsed, safeName) }
             dao.deleteChunks(id)
@@ -361,18 +361,32 @@ class DocumentImportManager @Inject constructor(
             // making every import wait for it was a real, avoidable slowdown
             // (§ richiesta esplicita dell'utente: "migliora drasticamente velocità").
             record = record.copy(status = DocumentStatus.READY, modifiedAt = System.currentTimeMillis())
-            persist(record)
+            requirePersist(record)
+            committedReady = true
             rebuildRetriever()
             classifyInBackground(id, parsed)
             Log.i(TAG, "document_ready id=$id chunks=${chunks.size} vault=${vaultPath != null}")
         } catch (t: Throwable) {
             if (t is CancellationException) {
-                runCatching { dao.deleteChunks(id); dao.deleteDocument(id) }
-                refresh()
+                withContext(NonCancellable) {
+                    runCatching {
+                        dao.discardPartialImport(id)
+                        val stored = dao.findById(id)?.toRecord()
+                        if (stored == null) _documents.update { records -> records.filterNot { it.id == id } }
+                        else publish(stored)
+                    }.onFailure { Log.w(TAG, "import_cancel_cleanup_failed ${it.javaClass.simpleName}") }
+                }
                 throw t
             }
             Log.w(TAG, "import_failed id=$id ${t.javaClass.simpleName}")
-            fail(record, if (t is OutOfMemoryError) ImportFailure.OUT_OF_MEMORY else ImportFailure.UNREADABLE)
+            if (!committedReady) {
+                val reason = when (t) {
+                    is DocumentWriteRejected -> ImportFailure.STORAGE_WRITE
+                    is OutOfMemoryError -> ImportFailure.OUT_OF_MEMORY
+                    else -> ImportFailure.UNREADABLE
+                }
+                fail(record, reason)
+            }
         }
     }
 
@@ -538,24 +552,36 @@ class DocumentImportManager @Inject constructor(
      * noticeably slower as the archive grew (§ richiesta esplicita
      * dell'utente: "è un po' lento, migliora drasticamente velocità").
      */
-    private suspend fun persist(record: DocumentRecord) {
-        runCatching { dao.upsertDocument(record.toEntity()) }
-        _documents.value = _documents.value.toMutableList().apply {
-            val idx = indexOfFirst { it.id == record.id }
-            if (idx >= 0) this[idx] = record else add(0, record)
-        }.sortedByDescending { it.importedAt } // same order as the DAO's "ORDER BY importedAt DESC"
+    private suspend fun persist(record: DocumentRecord): Boolean = commitDocument(
+        record = record,
+        write = { dao.upsertDocument(it.toEntity()) },
+        publish = ::publish,
+        onWriteFailure = { Log.w(TAG, "document_write_failed ${it.javaClass.simpleName}") },
+    )
+
+    private fun publish(record: DocumentRecord) {
+        _documents.update { records ->
+            (records.filterNot { it.id == record.id } + record).sortedByDescending { it.importedAt }
+        }
     }
 
+    private suspend fun requirePersist(record: DocumentRecord) {
+        if (!persist(record)) throw DocumentWriteRejected()
+    }
+
+    private class DocumentWriteRejected : Exception()
+
     private suspend fun fail(record: DocumentRecord, reason: ImportFailure) {
-        // Only the code is logged — never a file name or any content.
         Log.w(TAG, "import_failed_reason ${record.id} ${reason.name}")
-        persist(
-            record.copy(
-                status = DocumentStatus.FAILED,
-                modifiedAt = System.currentTimeMillis(),
-                tags = ImportFailure.withReason(record.tags, reason),
-            ),
+        val failed = record.copy(
+            status = DocumentStatus.FAILED,
+            modifiedAt = System.currentTimeMillis(),
+            tags = ImportFailure.withReason(record.tags, reason),
         )
+        if (!persist(failed)) {
+            // Storage is unavailable. Show an error for this session, never a non-durable READY record.
+            publish(failed.copy(tags = ImportFailure.withReason(failed.tags, ImportFailure.STORAGE_WRITE)))
+        }
     }
 
     private fun copyToPrivate(safeName: String, bytes: ByteArray) {

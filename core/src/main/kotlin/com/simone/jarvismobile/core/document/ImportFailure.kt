@@ -16,6 +16,7 @@ enum class ImportFailure(val message: String) {
             "Il file è conservato ma non è ricercabile.",
     ),
     NO_TEXT("Nessun testo estraibile da questo file."),
+    STORAGE_WRITE("Impossibile salvare il documento nell’archivio locale. Riprova."),
     INTERRUPTED("Importazione interrotta prima della fine. Importa di nuovo il file."),
     OUT_OF_MEMORY("Memoria insufficiente per elaborare questo file: prova con un file più piccolo."),
     ;

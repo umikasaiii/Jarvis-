@@ -7,6 +7,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.Transaction
 import com.simone.jarvismobile.core.document.DocumentChunk
 import com.simone.jarvismobile.core.document.DocumentRecord
 import com.simone.jarvismobile.core.document.DocumentSource
@@ -95,6 +96,14 @@ interface DocumentDao {
 
     @Query("DELETE FROM documents WHERE id = :id")
     suspend fun deleteDocument(id: String)
+
+    /** Cancellation can arrive just after Room commits READY; never erase that committed import. */
+    @Transaction
+    suspend fun discardPartialImport(id: String) {
+        if (findById(id)?.status == DocumentStatus.READY.name) return
+        deleteChunks(id)
+        deleteDocument(id)
+    }
 }
 
 // --- mapping between Room rows and the pure-core models ----------------------
