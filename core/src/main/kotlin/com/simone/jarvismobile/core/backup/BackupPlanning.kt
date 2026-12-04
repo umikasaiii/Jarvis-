@@ -42,11 +42,23 @@ object Retention {
 
     fun keep(backups: List<BackupRef>, policy: RetentionPolicy): Set<String> {
         if (backups.isEmpty()) return emptySet()
+        if (!policy.enabled) return backups.mapTo(LinkedHashSet()) { it.id }
         val newestFirst = backups.sortedByDescending { it.createdAt }
         val keep = LinkedHashSet<String>()
         keep += latestPerBucket(newestFirst, policy.daily) { dayKey(it.createdAt) }
         keep += latestPerBucket(newestFirst, policy.weekly) { weekKey(it.createdAt) }
         keep += latestPerBucket(newestFirst, policy.monthly) { monthKey(it.createdAt) }
+
+        // A retained incremental backup is not restorable if pruning removes an archive
+        // that carries its unchanged files. Keep the entire chain within this destination.
+        val known = backups.associateBy { it.id }
+        val pending = ArrayDeque(keep)
+        while (pending.isNotEmpty()) {
+            val current = known[pending.removeFirst()] ?: continue
+            for (dependency in current.archiveDependencies) {
+                if (dependency in known && keep.add(dependency)) pending.addLast(dependency)
+            }
+        }
         return keep
     }
 

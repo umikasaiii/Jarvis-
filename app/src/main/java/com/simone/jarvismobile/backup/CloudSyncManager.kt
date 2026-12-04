@@ -5,13 +5,14 @@ import android.util.Log
 import com.simone.jarvismobile.backup.drive.GoogleDriveBackupProvider
 import com.simone.jarvismobile.core.backup.BackupId
 import com.simone.jarvismobile.core.backup.BackupManifest
-import com.simone.jarvismobile.core.backup.BackupRef
+import com.simone.jarvismobile.core.backup.retentionRef
 import com.simone.jarvismobile.core.backup.BackupStatus
 import com.simone.jarvismobile.core.backup.ManifestCodec
 import com.simone.jarvismobile.core.backup.Retention
 import com.simone.jarvismobile.core.backup.RetentionPolicy
 import com.simone.jarvismobile.data.SettingsRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -139,10 +140,9 @@ class CloudSyncManager @Inject constructor(
     /**
      * Grandfather-father-son retention over the cloud provider's own contents
      * (spec), mirroring [com.simone.jarvismobile.backup.BackupRepository]'s
-     * local/external pruning. A backup whose id does not parse as the expected
-     * `backup-yyyyMMdd-HHmmss` timestamp is left alone rather than guessed at —
-     * every id here is JARVIS's own, so this should never happen, but an
-     * unreadable date must never turn into a deletion.
+     * local/external pruning. If any backup ID or dependency manifest in the
+     * remote inventory cannot be read, skip the prune rather than risk deleting
+     * an archive required by a retained incremental backup.
      */
     suspend fun pruneRemote() = withContext(Dispatchers.IO) {
         val provider = activeProvider() ?: return@withContext
@@ -151,8 +151,24 @@ class CloudSyncManager @Inject constructor(
             weekly = settings.backupRetentionWeekly.first(),
             monthly = settings.backupRetentionMonthly.first(),
         )
+        if (!policy.enabled) return@withContext
         val remote = runCatching { provider.list() }.getOrDefault(emptyList())
-        val refs = remote.mapNotNull { r -> parseBackupIdTimestamp(r.backupId)?.let { BackupRef(r.backupId, it) } }
+        // An ID alone does not tell us which older archives this copy needs. Read
+        // only the small manifests, and skip the prune if that inventory is incomplete.
+        val refs = remote.map { ref ->
+            if (!BackupId.isValid(ref.backupId)) return@withContext
+            val timestamp = parseBackupIdTimestamp(ref.backupId) ?: return@withContext
+            val manifest = try {
+                val bytes = provider.downloadManifest(ref) ?: return@withContext
+                ManifestCodec.decode(bytes.toString(Charsets.UTF_8))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@withContext
+            }
+            if (manifest.id != ref.backupId) return@withContext
+            manifest.retentionRef().copy(createdAt = timestamp)
+        }
         val toDelete = Retention.prune(refs, policy).toSet()
         remote.filter { it.backupId in toDelete }.forEach { runCatching { provider.delete(it) } }
     }

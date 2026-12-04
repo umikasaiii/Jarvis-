@@ -12,7 +12,7 @@ import com.simone.jarvismobile.core.backup.BackupEntry
 import com.simone.jarvismobile.core.backup.BackupId
 import com.simone.jarvismobile.core.backup.BackupManifest
 import com.simone.jarvismobile.core.backup.BackupPathSafety
-import com.simone.jarvismobile.core.backup.BackupRef
+import com.simone.jarvismobile.core.backup.retentionRef
 import com.simone.jarvismobile.core.backup.BackupStatus
 import com.simone.jarvismobile.core.backup.EntryKind
 import com.simone.jarvismobile.core.backup.Incremental
@@ -769,8 +769,13 @@ class BackupRepository @Inject constructor(
             weekly = settings.backupRetentionWeekly.first(),
             monthly = settings.backupRetentionMonthly.first(),
         )
-        val refs = (root.listFiles()?.filter { it.isDirectory }?.mapNotNull { readManifest(it.name) }.orEmpty())
-            .map { BackupRef(it.id, it.createdAt) }
+        if (!policy.enabled) return
+        val dirs = root.listFiles()?.filter { it.isDirectory && BackupId.isValid(it.name) } ?: return
+        val refs = dirs.map { dir ->
+            val manifest = readManifest(dir.name) ?: return
+            if (manifest.id != dir.name) return
+            manifest.retentionRef()
+        }
         Retention.prune(refs, policy).forEach { File(root, it).deleteRecursively() }
     }
 
@@ -782,7 +787,8 @@ class BackupRepository @Inject constructor(
             weekly = settings.backupRetentionWeekly.first(),
             monthly = settings.backupRetentionMonthly.first(),
         )
-        val refs = external.listManifests().map { BackupRef(it.id, it.createdAt) }
+        if (!policy.enabled) return
+        val refs = external.manifestsForRetention()?.map { it.retentionRef() } ?: return
         Retention.prune(refs, policy).forEach { external.remove(it) }
     }
 

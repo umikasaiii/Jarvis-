@@ -89,7 +89,25 @@ data class RetentionPolicy(
     val daily: Int = 7,
     val weekly: Int = 4,
     val monthly: Int = 6,
-)
+) {
+    /** All zero (or invalid negative) tiers never mean "delete every backup". */
+    val enabled: Boolean get() = daily > 0 || weekly > 0 || monthly > 0
+}
 
 /** A stored backup as retention sees it. */
-data class BackupRef(val id: String, val createdAt: Long)
+data class BackupRef(
+    val id: String,
+    val createdAt: Long,
+    val archiveDependencies: Set<String> = emptySet(),
+)
+
+/** Archives this manifest needs to restore its real files. Heavy references carry no archived bytes. */
+fun BackupManifest.retentionRef(): BackupRef = BackupRef(
+    id,
+    createdAt,
+    entries.asSequence()
+        .filter { it.kind == EntryKind.FILE }
+        .map { it.storedInBackupId }
+        .filter { it.isNotBlank() && it != id }
+        .toSet(),
+)

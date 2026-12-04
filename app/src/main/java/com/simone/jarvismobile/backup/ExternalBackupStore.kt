@@ -108,6 +108,19 @@ class ExternalBackupStore @Inject constructor(
         }
     }
 
+    /** A partial inventory is not safe for pruning: an unreadable manifest may reference older archives. */
+    suspend fun manifestsForRetention(): List<BackupManifest>? = withContext(Dispatchers.IO) {
+        val root = backupsRoot(create = false) ?: return@withContext null
+        val dirs = root.listFiles().filter { it.isDirectory && BackupId.isValid(it.name.orEmpty()) }
+        dirs.map { dir ->
+            val file = dir.findFile(MANIFEST) ?: return@withContext null
+            val text = readText(file) ?: return@withContext null
+            val manifest = runCatching { ManifestCodec.decode(text) }.getOrNull() ?: return@withContext null
+            if (manifest.id != dir.name) return@withContext null
+            manifest
+        }
+    }
+
     /**
      * Copies an external backup back into the internal [root] so the normal
      * restore/verify path can read its encrypted archive. No-op (true) when the
