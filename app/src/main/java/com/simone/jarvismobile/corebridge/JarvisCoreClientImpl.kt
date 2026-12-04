@@ -42,7 +42,7 @@ import kotlin.coroutines.resumeWithException
  * call rather than cached at construction — this class is a `@Singleton`,
  * but the user can change the server address without restarting the app.
  *
- * Endpoints and wire shapes match jarvis-protocol/main v1.0.0 exactly: `GET
+ * Endpoints and wire shapes follow jarvis-protocol/main v1.1.0: `GET
  * /v1/health`, `GET /v1/capabilities`, `POST /v1/chat` (used for [send]),
  * `POST /v1/ai/stream` (real Server-Sent Events, via okhttp-sse — Core sends
  * discrete `start`/`token`/`done`/`error` events, not NDJSON).
@@ -276,30 +276,33 @@ class JarvisCoreClientImpl @Inject constructor(
             .toRequestBody(JSON_MEDIA_TYPE)
         val httpRequest = Request.Builder().url("${baseUrl()}/v1/ai/stream").post(body).build()
 
+        val stream = CoreStreamSession(request.requestId, json)
+        fun relay(chunk: JarvisCoreStreamChunk) {
+            val result = trySend(chunk)
+            if (result.isFailure && !result.isClosed) {
+                close(IOException("stream_buffer_full"))
+            } else if (chunk.done) {
+                close()
+            }
+        }
         val listener = object : EventSourceListener() {
             override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
-                val event = runCatching { json.decodeFromString(CoreSseEvent.serializer(), data) }.getOrNull()
-                val chunk = if (event == null) {
-                    JarvisCoreStreamChunk(request.requestId, delta = data)
-                } else {
-                    mapSseEventToChunk(event)
-                }
-                if (chunk != null) trySend(chunk)
+                val chunk = stream.onFrame(data) ?: return
+                relay(chunk)
             }
 
             override fun onClosed(eventSource: EventSource) {
-                activeEventSources.remove(request.requestId)
+                stream.onClose()?.let(::relay)
                 close()
             }
 
             override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
-                activeEventSources.remove(request.requestId)
                 val reason = when {
                     response != null -> "http_${response.code}"
                     t != null -> t.javaClass.simpleName
                     else -> "stream_failed"
                 }
-                trySend(JarvisCoreStreamChunk(request.requestId, done = true, error = reason))
+                stream.onFailure(reason)?.let(::relay)
                 close()
             }
         }
@@ -352,18 +355,4 @@ class JarvisCoreClientImpl @Inject constructor(
         const val HEALTH_CHECK_TIMEOUT_MS = 4_000L
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
-}
-
-/**
- * Translates one real jarvis-protocol/main `/v1/ai/stream` SSE event into
- * the app-internal [JarvisCoreStreamChunk] shape — `null` means "nothing to
- * relay for this event" (only `start` today). Pulled out of
- * [JarvisCoreClientImpl] as a pure, Android-free function so it is directly
- * unit-testable without an `OkHttpClient`/`SettingsRepository`/`Context`.
- */
-internal fun mapSseEventToChunk(event: CoreSseEvent): JarvisCoreStreamChunk? = when (event.type) {
-    CoreSseEventType.START -> null
-    CoreSseEventType.TOKEN -> JarvisCoreStreamChunk(event.requestId, delta = event.content.orEmpty())
-    CoreSseEventType.DONE -> JarvisCoreStreamChunk(event.requestId, done = true)
-    CoreSseEventType.ERROR -> JarvisCoreStreamChunk(event.requestId, done = true, error = event.error ?: "remote_error")
 }
