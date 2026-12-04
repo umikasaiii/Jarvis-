@@ -11,7 +11,7 @@ import javax.inject.Inject
  * The single switch between orchestrators — the exact one-`if`-at-the-top
  * pattern `ProModeManager`/`ProModeCoordinator` already use for NORMAL/PRO,
  * applied one axis higher. `SessionCoordinator` calls [route] once per turn
- * with both engines; this class only ever reads [SettingsRepository.jarvisEngineMode]
+ * with both engines; this class only ever reads [SettingsRepository.jarvisEngineSelection]
  * and picks one — it holds no conversation state of its own.
  *
  * Also owns the ONE fallback-to-Classic condition spec §11 asks for that this
@@ -37,14 +37,12 @@ class JarvisEngineRouter @Inject constructor(
         transcript: String,
         classic: JarvisEngine,
         conversational: JarvisEngine,
-    ): String = when (settings.jarvisEngineMode.first()) {
-        JarvisEngineMode.CLASSICO -> classic.handle(transcript)
-        JarvisEngineMode.CONVERSAZIONALE ->
-            if (llmRouter.loadState.value == LlmLoadState.LOADED) {
-                conversational.handle(transcript)
-            } else {
-                classic.handle(transcript)
-            }
-        JarvisEngineMode.IBRIDA -> classic.handle(transcript)
+        beforeDispatch: (revision: Long, conversational: Boolean) -> Unit,
+    ): String {
+        val selection = settings.jarvisEngineSelection.first()
+        val useConversational = selection.mode == JarvisEngineMode.CONVERSAZIONALE &&
+            llmRouter.loadState.value == LlmLoadState.LOADED
+        beforeDispatch(selection.revision, useConversational)
+        return if (useConversational) conversational.handle(transcript) else classic.handle(transcript)
     }
 }

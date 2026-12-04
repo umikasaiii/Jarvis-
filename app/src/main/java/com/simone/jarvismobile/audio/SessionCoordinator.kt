@@ -29,6 +29,8 @@ import com.simone.jarvismobile.data.SettingsRepository
 import com.simone.jarvismobile.data.StoredMessage
 import com.simone.jarvismobile.llm.LlmEngine
 import com.simone.jarvismobile.llm.LlmGenerationTimeoutException
+import com.simone.jarvismobile.core.tools.PendingToolConfirmation
+import com.simone.jarvismobile.core.tools.PendingToolDecision
 import com.simone.jarvismobile.llm.LlmLoadState
 import com.simone.jarvismobile.core.chat.Transcript
 import com.simone.jarvismobile.core.chat.TranscriptLine
@@ -507,7 +509,15 @@ class SessionCoordinator @Inject constructor(
     @Volatile private var sessionJob: Job? = null
 
     /** A tool call awaiting the user's spoken/typed confirmation, if any. */
-    @Volatile private var pendingConfirmation: com.simone.jarvismobile.core.protocol.ToolCall? = null
+    private val pendingConfirmation =
+        PendingToolConfirmation<com.simone.jarvismobile.core.protocol.ToolCall>(android.os.SystemClock::elapsedRealtime)
+    // Owned by the existing session lane: requested engine revision, effective engine, conversation.
+    private var lastConfirmationRoute: Triple<Long, Boolean, Long>? = null
+
+    private fun clearActionConfirmations() {
+        pendingConfirmation.clear()
+        conversationalEngine.clearActionConfirmation()
+    }
 
     /** A tool JARVIS asked a follow-up question about, with what it already knows. */
     private data class Pending(
@@ -785,7 +795,7 @@ class SessionCoordinator @Inject constructor(
     private suspend fun processTurn(result: SttResult, isFollowUp: Boolean): Boolean =
         when (result) {
             is SttResult.Text -> if (
-                pendingConfirmation == null && pendingSlot == null && pendingPick == null &&
+                !pendingConfirmation.hasOffer && pendingSlot == null && pendingPick == null &&
                 pendingDestinationPick == null && !awaitingAnswer &&
                 com.simone.jarvismobile.core.intent.IntentAliases.isListeningCancelWord(result.text)
             ) {
@@ -874,14 +884,20 @@ class SessionCoordinator @Inject constructor(
         // whichever engine is selected. Pro Mode keeps its own tool path.
         if (!proModeManager.currentlyActive()) {
             // BETA 6: Kiwix / Organic Maps / offline library commands (strictly phrased, no LLM, no network).
-            offlineHubAnswer(transcript)?.let { return it }
-            documentAnswer(transcript)?.let { return it }
+            offlineHubAnswer(transcript)?.let { clearActionConfirmations(); return it }
+            documentAnswer(transcript)?.let { clearActionConfirmations(); return it }
         }
         return engineRouter.route(
             transcript,
             classic = com.simone.jarvismobile.engine.ClassicJarvisEngine { classicAnswer(it) },
             conversational = conversationalEngine,
-        )
+        ) { revision, useConversational ->
+            val route = Triple(revision, useConversational, turns.conversationEpoch)
+            if (lastConfirmationRoute != route) {
+                clearActionConfirmations()
+                lastConfirmationRoute = route
+            }
+        }
     }
 
     /**
@@ -984,7 +1000,7 @@ class SessionCoordinator @Inject constructor(
         // a fresh NavIntent (e.g. containing "portami a") would otherwise be
         // hijacked into starting an unrelated navigation right here, before that
         // answer is ever reached.
-        if (pendingConfirmation == null && pendingSlot == null && pendingDestinationPick == null && !awaitingAnswer) {
+        if (!pendingConfirmation.hasOffer && pendingSlot == null && pendingDestinationPick == null && !awaitingAnswer) {
             handleTranslatorCommand(transcript)?.let { return it }
             // Offline navigation voice control: "portami a…", "distributore più
             // vicino", "quanto manca?", "ferma navigazione". Coordinates come only
@@ -996,7 +1012,7 @@ class SessionCoordinator @Inject constructor(
         // item the useful move is to offer to tick it off rather than leave a
         // reminder to fire for something that already happened. Only an offer —
         // misreading a sentence must never silently rewrite the calendar.
-        if (pendingConfirmation == null && pendingSlot == null && !awaitingAnswer) {
+        if (!pendingConfirmation.hasOffer && pendingSlot == null && !awaitingAnswer) {
             val open = runCatching { agenda.entries.value }.getOrDefault(emptyList())
             com.simone.jarvismobile.core.agenda.CompletionHint.detect(transcript, open)?.let { hit ->
                 pendingCompletion = hit
@@ -1010,7 +1026,7 @@ class SessionCoordinator @Inject constructor(
         // recurring or conditional, so the second still falls through to the
         // agenda below. What was created is read straight back, because a rule
         // the user cannot see is a rule they cannot undo.
-        if (pendingConfirmation == null && pendingSlot == null && !awaitingAnswer) {
+        if (!pendingConfirmation.hasOffer && pendingSlot == null && !awaitingAnswer) {
             AutomationPhrase.parse(transcript)?.let { rule ->
                 val saved = runCatching { automations.add(rule) }.getOrDefault(false)
                 return if (saved) {
@@ -1051,7 +1067,7 @@ class SessionCoordinator @Inject constructor(
         // turn. Otherwise route every explicitly punctuated question on its own:
         // a 1B model commonly answers only the first part of a multi-question
         // request, and the old command path stopped after the first tool match.
-        if (pendingConfirmation == null && pendingSlot == null && !awaitingAnswer) {
+        if (!pendingConfirmation.hasOffer && pendingSlot == null && !awaitingAnswer) {
             val plan = TurnPlanner.plan(transcript)
             if (plan.isCompound) {
                 // Knowledge/conversation questions belong to ONE model turn.
@@ -1088,7 +1104,7 @@ class SessionCoordinator @Inject constructor(
                             is ToolOutcome.Done -> outcome.spoken.also { receipts += ToolReceipt(match.call.name, ReceiptStatus.INFO, it, request.text) }
                             is ToolOutcome.Failed -> outcome.spoken.also { receipts += ToolReceipt(match.call.name, ReceiptStatus.FAILED, it, request.text) }
                             is ToolOutcome.NeedsConfirmation -> {
-                                pendingConfirmation = outcome.call
+                                pendingConfirmation.offer(outcome.call)
                                 return outcome.prompt
                             }
                         }
@@ -1141,18 +1157,21 @@ class SessionCoordinator @Inject constructor(
     ): String {
         val recentContext = recentConversationContext(sameMessageContext)
         // A pending confirmation is answered by this utterance (yes / no).
-        pendingConfirmation?.let { call ->
-            val aliases = com.simone.jarvismobile.core.intent.IntentAliases
+        val aliases = com.simone.jarvismobile.core.intent.IntentAliases
+        val actionConfirmation = pendingConfirmation.take()
+        if (actionConfirmation == PendingToolDecision.Expired && aliases.isAffirmative(transcript)) {
+            return "La conferma è scaduta. Chiedimi di nuovo l’azione."
+        }
+        if (actionConfirmation is PendingToolDecision.Current) {
+            val call = actionConfirmation.action
             // "cancella" is checked first and only on its own: while a
             // confirmation is open it means "call this off", not "delete
             // something". With words after it ("cancella la nota sulla moto") it
             // is a new request, so it falls through to the normal path below.
             if (aliases.isCancellationOfPendingAction(transcript)) {
-                pendingConfirmation = null
                 return "Va bene, annullato."
             }
             if (aliases.isAffirmative(transcript)) {
-                pendingConfirmation = null
                 _diagnostic.value = "tool confermato: ${call.name}"
                 return when (val outcome = tools.run(call, confirmed = true)) {
                     is ToolOutcome.Done -> outcome.spoken
@@ -1161,12 +1180,10 @@ class SessionCoordinator @Inject constructor(
                 }
             }
             if (aliases.isNegative(transcript)) {
-                pendingConfirmation = null
                 return "Va bene, non lo faccio."
             }
             // Neither yes nor no: drop the pending action and treat this as a
             // brand-new request rather than silently executing something.
-            pendingConfirmation = null
         }
 
         // JARVIS asked WHICH of several planner entries was meant. That question
@@ -1244,7 +1261,7 @@ class SessionCoordinator @Inject constructor(
                         is ToolOutcome.Done -> outcome.spoken
                         is ToolOutcome.Failed -> outcome.spoken
                         is ToolOutcome.NeedsConfirmation -> {
-                            pendingConfirmation = outcome.call
+                            pendingConfirmation.offer(outcome.call)
                             outcome.prompt
                         }
                     }
@@ -1267,7 +1284,7 @@ class SessionCoordinator @Inject constructor(
                     is ToolOutcome.Done -> outcome.spoken
                     is ToolOutcome.Failed -> outcome.spoken
                     is ToolOutcome.NeedsConfirmation -> {
-                        pendingConfirmation = outcome.call
+                        pendingConfirmation.offer(outcome.call)
                         outcome.prompt
                     }
                 }
@@ -1293,7 +1310,7 @@ class SessionCoordinator @Inject constructor(
                     is ToolOutcome.Done -> outcome.spoken
                     is ToolOutcome.Failed -> outcome.spoken
                     is ToolOutcome.NeedsConfirmation -> {
-                        pendingConfirmation = outcome.call
+                        pendingConfirmation.offer(outcome.call)
                         outcome.prompt
                     }
                 }
@@ -1357,7 +1374,7 @@ class SessionCoordinator @Inject constructor(
                     is ToolOutcome.Done -> outcome.spoken
                     is ToolOutcome.Failed -> outcome.spoken
                     is ToolOutcome.NeedsConfirmation -> {
-                        pendingConfirmation = outcome.call
+                        pendingConfirmation.offer(outcome.call)
                         outcome.prompt
                     }
                 }
@@ -1394,7 +1411,7 @@ class SessionCoordinator @Inject constructor(
             }
             is ToolOutcome.Failed -> outcome.spoken
             is ToolOutcome.NeedsConfirmation -> {
-                pendingConfirmation = outcome.call
+                pendingConfirmation.offer(outcome.call)
                 lastAgendaEntryId = entryId
                 outcome.prompt
             }
@@ -2169,7 +2186,7 @@ class SessionCoordinator @Inject constructor(
         val known = runCancellable { memory.listRecords() }.getOrDefault(emptyList())
         if (known.any { it.text.equals(candidate.fact, ignoreCase = true) }) return null
 
-        pendingConfirmation = com.simone.jarvismobile.core.protocol.ToolCall(
+        pendingConfirmation.offer(com.simone.jarvismobile.core.protocol.ToolCall(
             id = java.util.UUID.randomUUID().toString(),
             name = "remember",
             arguments = kotlinx.serialization.json.JsonObject(
@@ -2179,7 +2196,7 @@ class SessionCoordinator @Inject constructor(
                 ),
             ),
             requiresConfirmation = true,
-        )
+        ))
         val marker = if (candidate.kind == com.simone.jarvismobile.core.memory.MemoryKind.SENSITIVE) {
             " (lo segno come dato sensibile 🔒)"
         } else {
@@ -2273,7 +2290,10 @@ class SessionCoordinator @Inject constructor(
                 onCommitted = { answer -> _reply.value = answer },
                 onEnd = { _sending.value = false },
             ) { m ->
-                if (focus == ChatFocus.ALL) generateAnswer(m) else focusedAnswer(m, focus)
+                if (focus == ChatFocus.ALL) generateAnswer(m) else {
+                    clearActionConfirmations()
+                    focusedAnswer(m, focus)
+                }
             }
         } catch (e: CancellationException) {
             _diagnostic.value = "risposta annullata"
@@ -2939,7 +2959,7 @@ class SessionCoordinator @Inject constructor(
         router.cancel()
         conversationalEngine.reset()
         router.resetConversation()
-        pendingConfirmation = null
+        pendingConfirmation.clear()
         pendingSlot = null
         lastAskedSlot = null
         pendingPick = null

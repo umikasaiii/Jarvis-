@@ -7,6 +7,8 @@ import com.simone.jarvismobile.core.agenda.ItalianDateTimeParser
 import com.simone.jarvismobile.core.engine.BrainReply
 import com.simone.jarvismobile.core.engine.EngineTurnDiagnostics
 import com.simone.jarvismobile.core.engine.EpochScoped
+import com.simone.jarvismobile.core.tools.PendingToolConfirmation
+import com.simone.jarvismobile.core.tools.PendingToolDecision
 import com.simone.jarvismobile.core.engine.GroundingGate
 import com.simone.jarvismobile.core.engine.JarvisEngineMode
 import com.simone.jarvismobile.core.engine.ParseOutcome
@@ -132,7 +134,7 @@ class ConversationalJarvisEngine @Inject constructor(
     // plain in-memory fields with no persistence layer).
 
     /** A tool call this engine itself is waiting on the user to confirm/deny. */
-    @Volatile private var pendingConfirmation: EpochScoped<ToolCall>? = null
+    private val pendingConfirmation = PendingToolConfirmation<EpochScoped<ToolCall>>(android.os.SystemClock::elapsedRealtime)
 
     /** An [AgendaIntentRouter] "which one did you mean?" question awaiting a reply. */
     @Volatile private var pendingDisambiguation: EpochScoped<PendingDisambiguation>? = null
@@ -149,9 +151,11 @@ class ConversationalJarvisEngine @Inject constructor(
      * responsible for those, reset separately by whatever UX action defines
      * that operation (§4/§9).
      */
+    fun clearActionConfirmation() = pendingConfirmation.clear()
+
     fun reset() {
         conversationManager.reset()
-        pendingConfirmation = null
+        pendingConfirmation.clear()
         pendingDisambiguation = null
     }
 
@@ -552,8 +556,13 @@ class ConversationalJarvisEngine @Inject constructor(
 
     /** If this engine itself is waiting on a yes/no, resolve it before anything else. */
     private suspend fun handlePendingConfirmation(transcript: String, turn: TurnState): String? {
-        val scoped = pendingConfirmation ?: return null
-        pendingConfirmation = null
+        val scoped = when (val decision = pendingConfirmation.take()) {
+            PendingToolDecision.None -> return null
+            PendingToolDecision.Expired -> return if (IntentAliases.isAffirmative(transcript)) {
+                "La conferma è scaduta. Chiedimi di nuovo l’azione."
+            } else null
+            is PendingToolDecision.Current -> decision.action
+        }
         // § PASSAGGIO 3 §3 — a reset since this confirmation was asked means
         // it belongs to a superseded session: it must NOT silently authorize
         // whatever the user says first in the new one. Treated exactly like
@@ -815,7 +824,7 @@ class ConversationalJarvisEngine @Inject constructor(
                 outcome.spoken
             }
             is ToolOutcome.NeedsConfirmation -> {
-                pendingConfirmation = EpochScoped(outcome.call, turn.epoch)
+                pendingConfirmation.offer(EpochScoped(outcome.call, turn.epoch))
                 outcome.prompt
             }
         }
@@ -1052,7 +1061,7 @@ class ConversationalJarvisEngine @Inject constructor(
                         evidenceAccumulator += ToolLoopEvidence.RoundResult(call.name, status, outcome.spoken)
                     }
                     is ToolOutcome.NeedsConfirmation -> {
-                        pendingConfirmation = EpochScoped(outcome.call, turn.epoch)
+                        pendingConfirmation.offer(EpochScoped(outcome.call, turn.epoch))
                         confirmationPrompt = outcome.prompt
                     }
                 }

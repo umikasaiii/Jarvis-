@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -186,6 +187,7 @@ class SettingsRepository @Inject constructor(
 
         // --- Conversational AI engine (Motore JARVIS: Classico/Conversazionale) --
         val JARVIS_ENGINE_MODE = stringPreferencesKey("jarvis_engine_mode")
+        val JARVIS_ENGINE_REVISION = longPreferencesKey("jarvis_engine_revision")
         val JARVIS_REASONING_MODE = stringPreferencesKey("jarvis_reasoning_mode")
         val JARVIS_MEMORY_ENABLED = booleanPreferencesKey("jarvis_memory_enabled")
         val JARVIS_STREAMING_ENABLED = booleanPreferencesKey("jarvis_streaming_enabled")
@@ -1240,15 +1242,26 @@ class SettingsRepository @Inject constructor(
     // app-wide, survives-process-death posture as [proModeActive] — this is
     // also a mode switch the user should never see silently revert.
 
-    val jarvisEngineMode: Flow<JarvisEngineMode> =
+    data class EngineSelection(val mode: JarvisEngineMode, val revision: Long)
+
+    val jarvisEngineSelection: Flow<EngineSelection> =
         context.settingsDataStore.data.map {
-            it[Keys.JARVIS_ENGINE_MODE]?.let { name ->
+            val mode = it[Keys.JARVIS_ENGINE_MODE]?.let { name ->
                 runCatching { JarvisEngineMode.valueOf(name) }.getOrNull()
             } ?: JarvisEngineMode.CLASSICO
+            EngineSelection(mode, it[Keys.JARVIS_ENGINE_REVISION] ?: 0L)
         }
 
+    val jarvisEngineMode: Flow<JarvisEngineMode> = jarvisEngineSelection.map { it.mode }
+
     suspend fun setJarvisEngineMode(value: JarvisEngineMode) {
-        context.settingsDataStore.edit { it[Keys.JARVIS_ENGINE_MODE] = value.name }
+        context.settingsDataStore.edit {
+            val prior = it[Keys.JARVIS_ENGINE_MODE] ?: JarvisEngineMode.CLASSICO.name
+            if (prior != value.name) {
+                it[Keys.JARVIS_ENGINE_MODE] = value.name
+                it[Keys.JARVIS_ENGINE_REVISION] = (it[Keys.JARVIS_ENGINE_REVISION] ?: 0L) + 1L
+            }
+        }
     }
 
     val jarvisReasoningMode: Flow<ReasoningMode> =
