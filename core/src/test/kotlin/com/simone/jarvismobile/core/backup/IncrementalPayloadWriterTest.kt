@@ -10,6 +10,7 @@ import java.util.zip.ZipOutputStream
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class IncrementalPayloadWriterTest {
@@ -45,6 +46,37 @@ class IncrementalPayloadWriterTest {
         assertEquals(listOf(older, older, previousId), entries.map { it.storedInBackupId })
         assertEquals(listOf(older, previousId), checked)
         assertTrue(payload.isEmpty())
+    }
+
+    @Test fun alteredArchiveIsNotReusedAndCurrentBytesAreWrittenInstead() = withArchiveDirectory { root ->
+        fixtureArchive(root, older)
+        fixtureArchive(root, previousId)
+        val files = listOf(older, previousId).associateWith { File(File(root, it), "backup.enc") }
+        val digests = files.mapValues { BackupArchiveIntegrity.sha256(it.value) }
+        val badArchive = files.getValue(older)
+        badArchive.writeText("fixturE") // bit-level change at the same length
+        val validated = mutableListOf<String>()
+        val (entries, payload) = write(listOf(entry("a", older), entry("b", older), entry("c"))) {
+            validated += it
+            BackupArchiveIntegrity.matches(files.getValue(it), digests.getValue(it))
+        }
+        assertEquals(listOf("", "", previousId), entries.map { it.storedInBackupId })
+        assertEquals(listOf(older, previousId), validated)
+        assertEquals(setOf("a", "b"), payload.keys)
+        payload.values.forEach { assertContentEquals(data, it) }
+        assertEquals("fixturE", badArchive.readText()) // no attempt to mutate or remove the previous archive
+    }
+
+    @Test fun integrityCheckRejectsMissingEmptyAndUnknownDigests() = withArchiveDirectory { root ->
+        fixtureArchive(root, older)
+        val valid = File(File(root, older), "backup.enc")
+        val empty = File(root, "empty").apply { writeText("") }
+        val digest = BackupArchiveIntegrity.sha256(valid)
+        assertEquals("f16d05ec6b29248d2c61adb1e9263f78e4f7bace1b955014a2d17872cfe4064d", digest)
+        assertTrue(BackupArchiveIntegrity.matches(valid, digest.uppercase()))
+        assertFalse(BackupArchiveIntegrity.matches(valid, ""))
+        assertFalse(BackupArchiveIntegrity.matches(empty, BackupArchiveIntegrity.sha256(empty)))
+        assertFalse(BackupArchiveIntegrity.matches(File(root, "missing"), digest))
     }
 
     @Test fun changedManifestOnlyAndInvalidReferencesNeverTriggerArchiveLookup() {

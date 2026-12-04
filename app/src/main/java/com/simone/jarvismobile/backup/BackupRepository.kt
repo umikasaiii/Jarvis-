@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.sqlite.db.SimpleSQLiteQuery
 import com.simone.jarvismobile.BuildConfig
 import com.simone.jarvismobile.background.JarvisDatabase
+import com.simone.jarvismobile.core.backup.BackupArchiveIntegrity
 import com.simone.jarvismobile.core.backup.BackupCompatibility
 import com.simone.jarvismobile.core.backup.BackupCompatibilityClassifier
 import com.simone.jarvismobile.core.backup.BackupEntry
@@ -269,13 +270,8 @@ class BackupRepository @Inject constructor(
             var total = 0L
             val plainZip = File(dir, "payload.zip")
             ZipOutputStream(plainZip.outputStream().buffered()).use { zip ->
-                val payload = IncrementalPayloadWriter(previous, id, zip) { sourceId ->
-                    val archive = File(File(root, sourceId), "backup.enc")
-                    // Restore needs both files. This is a local availability check;
-                    // restore still performs the full archive/per-file verification.
-                    archive.isFile && archive.canRead() && archive.length() > 0 &&
-                        readManifest(sourceId)?.id == sourceId
-                }
+                // The writer caches this verdict per source archive for the duration of this backup.
+                val payload = IncrementalPayloadWriter(previous, id, zip, ::verifyArchive)
                 for (s in sources) {
                     if (s.kind == EntryKind.MANIFEST_ONLY) {
                         entries += BackupEntry(
@@ -304,7 +300,7 @@ class BackupRepository @Inject constructor(
                 appVersion = BuildConfig.VERSION_NAME,
                 status = BackupStatus.COMPLETED,
                 totalSizeBytes = total,
-                archiveSha256 = sha256File(enc),
+                archiveSha256 = BackupArchiveIntegrity.sha256(enc),
                 dbSchemaVersion = if (sources.any { it.relPath.startsWith("db/") }) currentDbSchemaVersion() else 0,
                 entries = entries,
             )
@@ -617,13 +613,14 @@ class BackupRepository @Inject constructor(
 
     /**
      * True when [backupId]'s archive is present and matches the SHA-256 its own
-     * manifest recorded. Shared by [verify] and [restore] so the check the user
-     * can run by hand is exactly the one a restore performs.
+     * manifest recorded. Shared by backup reuse, [verify] and [restore].
+     * Restore additionally decrypts and verifies each selected entry.
      */
     private fun verifyArchive(backupId: String): Boolean {
-        val manifest = readManifest(backupId) ?: return false
+        if (!BackupId.isValid(backupId)) return false
+        val manifest = readManifest(backupId)?.takeIf { it.id == backupId } ?: return false
         val enc = File(File(root, backupId), "backup.enc")
-        return enc.exists() && sha256File(enc).equals(manifest.archiveSha256, ignoreCase = true)
+        return BackupArchiveIntegrity.matches(enc, manifest.archiveSha256)
     }
 
     // --- sources ------------------------------------------------------------
@@ -812,15 +809,6 @@ class BackupRepository @Inject constructor(
 
     private fun sha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).toHex()
-
-    private fun sha256File(f: File): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        f.inputStream().use { input ->
-            val buf = ByteArray(1 shl 16)
-            while (true) { val n = input.read(buf); if (n < 0) break; md.update(buf, 0, n) }
-        }
-        return md.digest().toHex()
-    }
 
     private fun ByteArray.toHex(): String {
         val sb = StringBuilder(size * 2)
