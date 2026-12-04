@@ -166,10 +166,18 @@ object PublicationPolicy {
                 Sentences.split(item.text).firstOrNull()?.let { cands += Cand(item.id, it, 1.0, order++) }
                 continue
             }
+            val topic = asked.filterNot { it in SupportJudge.GENERIC }
             for (s in Sentences.split(item.text)) {
                 val st = SupportJudge.stems(s).toSet()
+                fun matches(a: String) = a in st || st.any { ClaimVerifier.near(a, it) }
+                // Words that frame the question are not a substitute for its subject. If the title has not supplied
+                // the whole topic, require a remaining topic term in the extract itself before ranking by coverage.
+                if (topic.isNotEmpty() && topic.none(::matches)) {
+                    order++
+                    continue
+                }
                 // near forms count ("produce"/"prodotto"); a strict extract needs EVERY asked term, not most of them
-                val c = asked.count { a -> a in st || st.any { ClaimVerifier.near(a, it) } }.toDouble() / asked.size
+                val c = asked.count(::matches).toDouble() / asked.size
                 if (c >= (if (strict) 1.0 else EXTRACT_RELEVANCE)) cands += Cand(item.id, s, c, order)
                 order++
             }

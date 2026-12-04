@@ -63,6 +63,27 @@ class ReliabilityTest {
         assertTrue("Lisbona" in pub.text); assertFalse("Madrid" in pub.text)
     }
 
+    @Test fun fallbackDoesNotCiteAPassageMatchingOnlyQuestionFraming() {
+        val question = "Quale organo produce l'insulina?"
+        val unrelated = pkg("Dispositivi biomedicali" to "L'organo artificiale produce segnali elettrici.")
+        assertEquals(null, PublicationPolicy.quote(question, unrelated))
+        val pub = PublicationPolicy.decide(question, "La produce il fegato.", unrelated)
+        assertEquals(PublicationMode.ABSTAIN, pub.mode)
+        assertFalse("segnali elettrici" in pub.text)
+    }
+
+    @Test fun fallbackCitesTheTopicPassageButNotTheFramingOnlyPassage() {
+        val question = "Quale organo produce l'insulina?"
+        val evidence = pkg(
+            "Dispositivi biomedicali" to "L'organo artificiale produce segnali elettrici.",
+            "Insulina" to "Il pancreas è l'organo che la produce.",
+        )
+        val pub = PublicationPolicy.quote(question, evidence)!!
+        assertTrue("pancreas" in pub.text)
+        assertFalse("segnali elettrici" in pub.text)
+        assertEquals(listOf("Insulina"), pub.sources.map { it.title })
+    }
+
     @Test fun abstainsWhenNothingRelevant() {
         val pub = PublicationPolicy.decide("Qual è la capitale della Francia?", "Parigi.", portugal)
         assertEquals(PublicationMode.ABSTAIN, pub.mode)
