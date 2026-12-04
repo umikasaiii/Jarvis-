@@ -14,6 +14,7 @@ import org.junit.Before
 import com.simone.jarvismobile.alarms.AlarmReceiver
 import com.simone.jarvismobile.alarms.ExactAlarms
 import com.simone.jarvismobile.background.JarvisNotifications
+import com.simone.jarvismobile.core.reliability.ReminderDeliveryKey
 import com.simone.jarvismobile.reminders.ReminderDeliveryLedger
 import com.simone.jarvismobile.reminders.ReminderNotifier
 import com.simone.jarvismobile.reminders.ReminderPostOutcome
@@ -126,13 +127,51 @@ class DailyReliabilityInstrumentedTest {
 
     @Test fun theLedgerMarksOnlyAPostedReminderAsDelivered() {
         val ledger = ReminderDeliveryLedger(context)
-        ledger.record("beta7_posted", ReminderPostOutcome.POSTED)
-        ledger.record("beta7_blocked", ReminderPostOutcome.BLOCKED_PERMISSION)
+        ledger.retireLegacy(listOf("beta7_posted"))
+        ledger.postOnce("beta7_posted") { ReminderPostOutcome.POSTED }
+        ledger.postOnce("beta7_blocked") { ReminderPostOutcome.BLOCKED_PERMISSION }
         assertTrue("beta7_posted" in ledger.delivered())
         assertFalse("beta7_blocked" in ledger.delivered())
         assertTrue(ledger.recentLog().any { it.endsWith("|BLOCKED_PERMISSION") })
-        ledger.retainOnly(emptySet())
-        assertTrue(ledger.delivered().isEmpty())
+        ledger.retireLegacy(listOf("beta7_posted"))
+        assertFalse("beta7_posted" in ledger.delivered())
+    }
+
+    @Test fun movingAnAlertCanPostAgainButTheSameOccurrenceCanOnlyPostOnce() {
+        val ledger = ReminderDeliveryLedger(context)
+        val stable = "fixture_" + java.util.UUID.randomUUID()
+        val atFirstTime = ReminderDeliveryKey.of(stable, "2026-12-03T11:00")
+        val atNewTime = ReminderDeliveryKey.of(stable, "2026-12-04T11:00")
+        assertEquals(ReminderPostOutcome.POSTED, ledger.postOnce(atFirstTime) { ReminderPostOutcome.POSTED })
+        val newLedger = ReminderDeliveryLedger(context)
+        assertNull(newLedger.postOnce(atFirstTime) { error("Repeated post") })
+        assertEquals(ReminderPostOutcome.POSTED, newLedger.postOnce(atNewTime) { ReminderPostOutcome.POSTED })
+        assertNull(ledger.postOnce(atNewTime) { error("Repeated post after moving the alert") })
+    }
+
+    @Test fun receiverRecordsBothPreUpdateAndTimeAwareAlarmIntents() {
+        JarvisNotifications.createChannels(context)
+        val legacy = "fixture_" + java.util.UUID.randomUUID()
+        val current = "fixture_" + java.util.UUID.randomUUID()
+        val scheduledAt = "2026-12-04T11:00"
+        val receiver = AlarmReceiver()
+        fun reminderIntent(id: String) = Intent(ExactAlarms.ACTION_FIRE)
+            .putExtra(ExactAlarms.EXTRA_KIND, ExactAlarms.KIND_REMINDER)
+            .putExtra(ExactAlarms.EXTRA_ID, id)
+            .putExtra(ExactAlarms.EXTRA_TITLE, "Promemoria fittizio")
+        try {
+            receiver.onReceive(context, reminderIntent(legacy))
+            receiver.onReceive(context, reminderIntent(current).putExtra(ExactAlarms.EXTRA_OCCURRENCE, scheduledAt))
+            val ledger = ReminderDeliveryLedger(context)
+            val receipts = ledger.delivered()
+            assertTrue(legacy in receipts)
+            assertFalse(current in receipts)
+            assertTrue(ReminderDeliveryKey.of(current, scheduledAt) in receipts)
+        } finally {
+            ReminderNotifier.cancel(context, legacy)
+            ReminderNotifier.cancel(context, current)
+            ReminderDeliveryLedger(context).retireLegacy(listOf(legacy))
+        }
     }
 
     @Test fun exactAlarmCapabilityIsReadableFromThePlatform() {

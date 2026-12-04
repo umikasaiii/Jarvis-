@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import com.simone.jarvismobile.core.reliability.AutomationFireGuard
 import com.simone.jarvismobile.core.reliability.BoundedWork
+import com.simone.jarvismobile.core.reliability.ReminderDeliveryKey
 import com.simone.jarvismobile.core.reliability.WorkOutcome
 import com.simone.jarvismobile.reminders.ReminderDeliveryLedger
 import com.simone.jarvismobile.reminders.ReminderNotifier
@@ -54,15 +55,18 @@ class AlarmReceiver : BroadcastReceiver() {
             ExactAlarms.KIND_REMINDER -> {
                 // BETA 7: the outcome is recorded (permission denied / notifications off / channel muted are no longer
                 // silent returns) and a blocked reminder is NOT marked delivered, so it can still be offered late.
-                val outcome = ReminderNotifier.post(
-                    context = context,
-                    id = id,
-                    entryId = intent.getStringExtra(ExactAlarms.EXTRA_ENTRY_ID).orEmpty(),
-                    text = intent.getStringExtra(ExactAlarms.EXTRA_TITLE).orEmpty(),
-                    subText = intent.getStringExtra(ExactAlarms.EXTRA_SUBTEXT).orEmpty(),
-                )
-                runCatching { ReminderDeliveryLedger(context).record(id, outcome) }
-                Log.i(TAG, "reminder_fired outcome=${outcome.name}")
+                val scheduledAt = intent.getStringExtra(ExactAlarms.EXTRA_OCCURRENCE)
+                val key = ReminderDeliveryKey.of(id, scheduledAt)
+                val outcome = ReminderDeliveryLedger(context).postOnce(key, legacyId = id) {
+                    ReminderNotifier.post(
+                        context = context,
+                        id = id,
+                        entryId = intent.getStringExtra(ExactAlarms.EXTRA_ENTRY_ID).orEmpty(),
+                        text = intent.getStringExtra(ExactAlarms.EXTRA_TITLE).orEmpty(),
+                        subText = intent.getStringExtra(ExactAlarms.EXTRA_SUBTEXT).orEmpty(),
+                    )
+                }
+                Log.i(TAG, "reminder_fired outcome=${outcome?.name ?: "DUPLICATE"}")
             }
             ExactAlarms.KIND_AUTOMATION -> {
                 val deps = EntryPointAccessors.fromApplication(

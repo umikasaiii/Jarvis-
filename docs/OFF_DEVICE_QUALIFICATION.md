@@ -6,7 +6,7 @@ It does not move release gates or mark any area as device-verified.
 | Area | Work that can continue without an Honor 200 | Hardware or prerequisite gate |
 | --- | --- | --- |
 | A / B · Offline Beta and knowledge | JVM and emulator regressions for retrieval, evidence, citations and missing sources; keep synthetic fixtures separate from real-model benchmarks. | Beta acceptance in airplane mode, real archive and model performance; Pass 14B artifacts before Pass 15. |
-| C · Reminders / automations | Recovery windows, duplicate checks, reboot plan and per-step failure/timeout isolation. | Actual reboot, notification permissions, background delivery and MagicOS scheduling. |
+| C · Reminders / automations | Recovery windows, duplicate checks, rescheduled occurrence receipts, reboot plan and per-step failure/timeout isolation. | Actual reboot, notification permissions, background delivery and MagicOS scheduling. |
 | D · Voice | Microphone ownership and state transitions with deterministic inputs; non-device codec/parser checks. | Bluetooth audio routing, latency, VAD/AEC and interruption behavior on hardware. |
 | E · Actions and UI | Tool authorization/parameter checks and lifecycle policy; UI/integration checks on emulator where supported. | Permissions and real foreground service behavior, then end-to-end acceptance. |
 | F · Backup | Synthetic manifests, dependency-aware retention, refusal to prune an incomplete inventory, and rewriting unchanged bytes when their local archive is missing. | Restore of a synthetic encrypted dataset on an isolated install, including SAF and optional cloud destinations. Never use live personal data for the first trial. |
