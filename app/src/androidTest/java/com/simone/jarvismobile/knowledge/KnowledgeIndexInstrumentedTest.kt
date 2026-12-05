@@ -58,6 +58,69 @@ class KnowledgeIndexInstrumentedTest {
         assertEquals(0, ix.passageCount())
     }
 
+    @Test fun resumedZimCheckpointMatchesCleanIndexAfterReopeningAndroidSqlite() {
+        val fixture = File.createTempFile("zim-checkpoint-", ".zim", ctx.cacheDir)
+        val cleanName = dbName.replace(".db", "_clean.db")
+        val budget = 5_000_000L
+        fun <T> openArchive(block: (ZimArchive) -> T): T =
+            SafByteSource(ctx, Uri.fromFile(fixture)).use { source ->
+                block(ZimArchive.open(source, AndroidZimDecompressor))
+            }
+        fun rows(connection: AndroidFtsDb) = connection.query(
+            "SELECT docKey, title, section, text, lead FROM kx_passage ORDER BY docKey, title, section, text, lead",
+        ) { row -> listOf(row.string(0), row.string(1), row.string(2), row.string(3), row.long(4).toString()) }
+
+        try {
+            InstrumentationRegistry.getInstrumentation().context.assets.open("zim/modern_listing_v1_zstd.zim").use { input ->
+                fixture.outputStream().use { output -> input.copyTo(output) }
+            }
+            val signature = fixture.length().toString()
+            val checkpoint = openArchive { zim ->
+                val index = KnowledgeIndex(db)
+                val run = ZimIndexer(zim, index, workers = 1)
+                var checkpoints = 0
+                assertEquals(IndexedSource.State.INDEXING, run.run(
+                    signature, maxArticles = 1_000, budgetBytes = budget,
+                    checkpointPassages = 1,
+                    shouldContinue = { checkpoints == 0 },
+                    onProgress = { checkpoints++ },
+                ))
+                assertEquals(1, checkpoints)
+                checkNotNull(index.source(run.sourceKey)).also {
+                    assertEquals("c:1", it.cursor)
+                    assertTrue(it.passages > 0)
+                }
+            }
+
+            db.close()
+            db = AndroidFtsDb(ctx, dbName)
+            val resumed = KnowledgeIndex(db)
+            assertEquals(checkpoint, resumed.source(checkpoint.key))
+            assertEquals(checkpoint.passages, resumed.passageCount())
+            assertEquals("Madrid", resumed.search("qual è la capitale della Spagna").first().sourceTitle)
+            assertFalse(rows(db).any { it[1] == "Parigi" })
+
+            openArchive { zim ->
+                assertEquals(IndexedSource.State.COMPLETE, ZimIndexer(zim, resumed, workers = 1)
+                    .run(signature, maxArticles = 1_000, budgetBytes = budget))
+            }
+            assertEquals("Parigi", resumed.search("qual è la capitale della Francia").first().sourceTitle)
+            val cleanRows = AndroidFtsDb(ctx, cleanName).use { clean ->
+                openArchive { zim ->
+                    assertEquals(IndexedSource.State.COMPLETE, ZimIndexer(zim, KnowledgeIndex(clean), workers = 1)
+                        .run(signature, maxArticles = 1_000, budgetBytes = budget))
+                }
+                rows(clean)
+            }
+            assertTrue(cleanRows.size > checkpoint.passages)
+            // Compare the entire multiset: no missing rows or extra copies after resuming.
+            assertEquals(cleanRows, rows(db))
+        } finally {
+            fixture.delete()
+            ctx.deleteDatabase(cleanName)
+        }
+    }
+
     @Test fun selectiveZimIndexingThroughTheRealReader() {
         val f = File(ctx.cacheDir, "modern_listing_v1_zstd.zim")
         InstrumentationRegistry.getInstrumentation().context.assets.open("zim/modern_listing_v1_zstd.zim").use { i -> f.outputStream().use { o -> i.copyTo(o) } }
