@@ -128,6 +128,50 @@ class SessionCoordinatorPublicationInstrumentedTest {
         assertFalse("a cancelled generation published its answer", coordinator.messages.value.any { !it.fromUser && "Madrid" in it.text })
     }
 
+    @Test fun aSingleVoiceSessionAnswersTwiceThenCancelsWhileListening() = runBlocking {
+        val device = InstrumentationRegistry.getInstrumentation()
+        val app = device.targetContext.applicationContext
+        device.uiAutomation.grantRuntimePermission(app.packageName, Manifest.permission.RECORD_AUDIO)
+        val settings = EntryPointAccessors.fromApplication(app, AssistantTaskWorker.WorkerEntryPoint::class.java).settings()
+        val originalFollowUp = settings.followUpEnabled.first()
+        settings.setFollowUpEnabled(true)
+        val resumedListening = CompletableDeferred<Unit>()
+        val recordingCancelled = CompletableDeferred<Unit>()
+        val spoken = CopyOnWriteArrayList<String>()
+        val question = "Qual è la capitale del Portogallo?"
+        var attempts = 0
+        seam { "La capitale del Portogallo è Lisbona." }
+        coordinator.voiceTestSeam = VoiceTestSeam(
+            transcribe = {
+                if (++attempts <= 2) SttResult.Text(question) else {
+                    resumedListening.complete(Unit)
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        recordingCancelled.complete(Unit)
+                    }
+                }
+            },
+            speak = { spoken += it },
+        )
+        try {
+            withTimeout(60_000) {
+                coordinator.startSession()
+                resumedListening.await()
+                assertEquals(ConversationState.Listening, coordinator.state.value)
+                assertEquals(2, spoken.size)
+                assertTrue(spoken.all { "Lisbona" in it })
+                coordinator.cancel()
+                recordingCancelled.await()
+                assertEquals(2, coordinator.messages.value.count { !it.fromUser && "Lisbona" in it.text })
+            }
+        } finally {
+            coordinator.cancel()
+            coordinator.voiceTestSeam = null
+            settings.setFollowUpEnabled(originalFollowUp)
+        }
+    }
+
     @Test fun stoppingVoiceReleasesChatAndAllowsAVoiceRestart() = runBlocking {
         val device = InstrumentationRegistry.getInstrumentation()
         device.uiAutomation.grantRuntimePermission(device.targetContext.packageName, Manifest.permission.RECORD_AUDIO)
