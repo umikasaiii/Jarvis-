@@ -146,7 +146,8 @@ Su autorizzazione dell'utente, il limite storico **30 macro-step** (§65.7 del M
 ## Perimetro finale Android: aggiunte del 5 dicembre 2026
 
 - [File Studio](FILE_STUDIO_ROADMAP_ADDENDUM.md): modulo offline pianificato e richiesto nel completamento finale, non nella Beta corrente. Rientra in E01/E03, con accettazione in E04, riutilizzando importazione e protezione dati esistenti.
-- [Assistente personale offline](PROJECT_FINAL_OFFLINE_ASSISTANT.md): ultimo blocco pianificato, sotto J01, con modalità Chiamata in-app continua e interrompibile, memoria e compiti locali. È soggetto ai gate post-release già definiti, non blocca la Beta e non richiede Core PC.
+- [JARVIS DOT — Android Autonomous Personal Agent](PROJECT_FINAL_OFFLINE_ASSISTANT.md): ultimo blocco pianificato sotto J01, con sotto-step DOT-A00–A12, chiamata in-app continua e interrompibile, memoria, tutor e compiti locali. L’audit preliminare può procedere; l’implementazione resta soggetta ai gate post-release. Non blocca la Beta e non richiede Core PC.
+- [JARVIS DOT — PC / Desktop Extension](PROJECT_FINAL_OFFLINE_ASSISTANT.md#jarvis-dot--pc--desktop-extension-futuro): estensione futura e opzionale nell’area I, separata dall’Android e non in implementazione.
 
 Queste aggiunte non cambiano il totale di 50 macro-step. Non sono ancora implementate o collaudate.
 
@@ -162,7 +163,7 @@ Queste aggiunte non cambiano il totale di 50 macro-step. Non sono ancora impleme
 | Coding Studio / Agente Live | H08 (sottoprogetti autonomamente tracciati) | Base in B06/E01; distinti per capability e UI, policy unica |
 | Autonomous Agents 100% offline | J01 | Estende B06+C02, non crea un secondo planner o motore |
 | File Studio offline | E01 / E03 / E04 | Riutilizza importazione A04 e protezioni F; fuori dal gate della Beta corrente |
-| Assistente personale offline e chiamata in-app | J01, ultimo blocco | Riutilizza orchestrazione B06, attività C e voce D; soggetto ai gate post-release |
+| JARVIS DOT Android, assistente personale offline e chiamata in-app | J01, ultimo blocco | Riutilizza orchestrazione B06, attività C e voce D; soggetto ai gate post-release |
 | IP Geo-Select / geolocalizzazione IP | J02 | Estende G03/G04/G05; posizione IP ≠ GPS; server VPN reali |
 | Cyber Lab Pro NetHunter/Nmap/Nuclei/CVE/AI | J03 | Estende H05/H06, riutilizza Guardian e agente condiviso |
 | Core PC enhancement | I01–I03 | Optional; non blocca l'Android offline-first |
