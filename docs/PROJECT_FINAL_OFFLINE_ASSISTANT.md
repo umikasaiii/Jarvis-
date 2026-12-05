@@ -16,3 +16,35 @@
 Implementare **come ultimo blocco**, alle condizioni di J01 (post-release e nuova autorizzazione per attivare la fase), dopo la maturità Android, le verifiche di sicurezza e i prerequisiti pertinenti della roadmap. Riutilizzare l'orchestratore B06, il kernel e scheduler C02/C03, la voce D, le regole di azione E e memoria/backup esistenti: nessun secondo assistente o database. È un'estensione di J01, non un 51° macro-step.
 
 Collaudo finale in modalità aereo con Core spento e dati di prova: conversazione che riprende dopo riavvio; chiamata in-app con più turni senza rete, interruzione e rilascio del microfono a fine chiamata; memoria leggibile, modificabile e cancellabile; compito autorizzato eseguito una sola volta e annullabile; azione sensibile fermata in attesa di conferma; notifica locale consegnata; richieste non fattibili degradano in modo trasparente. Il blocco è concluso solo dopo prove automatiche e collaudo Android reale.
+
+## JARVIS DOT — Android Autonomous Personal Agent
+
+Registro operativo di **J01**, da usare dopo i prerequisiti della roadmap. I 12 motori del brief sono responsabilità logiche: non creare 12 processi o servizi separati. Le fasi sotto sono sotto-step, non nuovi macro-step. Legenda: **parziale** = componenti riutilizzabili, non accettazione DOT; **pianificato** = nessun risultato DOT verificato; **in attesa** = verifica hardware o gate richiesti.
+
+| ID | Priorità | Dipende da | Stato | Incremento e criterio d'uscita | Rischio da verificare |
+|---|---|---|---|---|---|
+| DOT-A00 | P0 | Nessuna per l'audit preliminare; gate J01 prima del codice | Roadmap aggiornata, audit preliminare | Inventario con file e prove, gap analizzati, baseline di build/test legata a un commit | Confondere componenti esistenti con flussi DOT completi |
+| DOT-A01 | P0 | A00, B03/B06, F | Parziale | Riutilizzare runtime, routing e Room. Stati e budget deterministici, sostituzione modello senza perdere dati; migrazione non distruttiva e smoke offline | RAM, formati modello e migrazioni |
+| DOT-A02 | P0 | A01 | Parziale | Profilo e memoria unica; fonti, correzione, cancellazione e coerenza di cache/indici/backup; modalità privata verificata | Dati sensibili e memorie obsolete |
+| DOT-A03 | P0 | A01, C02/C03 | Parziale | Obiettivi e lavoro persistente sullo scheduler esistente; test di riavvio/process death, deduplica e comportamenti con permessi negati | Doppie esecuzioni e limiti Android |
+| DOT-A04 | P0 | A01, E01/F | Parziale | Strumenti e policy esistenti; default deny, autorizzazioni granulari, anteprima, revoca e stop. Test con input non valido o non autorizzato | Azioni non confermate e dati fuori ambito |
+| DOT-A05 | P0 | A03, A04, B06 | Pianificato | Planner/Executor/Verifier/Recovery integrati; flusso reale documento selezionato → nota → task, con prove, timeout, retry limitato e ripresa | Falsi successi, loop e duplicati |
+| DOT-A06 | P1 | A02, A03, A05 | Pianificato | Proattività con consenso, orari silenziosi, deduplica, limiti e feedback; verificare un trigger locale e nessuna auto-modifica delle policy | Rumore e consumo in background |
+| DOT-A07 | P1 | A02, A03 | Pianificato | Tutor a percorsi configurabili, testo sempre disponibile; due lezioni con adattamento osservabile e ripresa dopo arresto del processo | Scambiare una stima per una competenza acquisita |
+| DOT-A08 | P1 | A04, A05, B01/B02, A04 Android | Parziale | Riutilizzare RAG, import e fonti; file prodotti verificabili, fonti non disponibili esplicite; nessuna azione da istruzioni trovate nei documenti | Iniezione indiretta e citazioni errate |
+| DOT-A09 | P1 | A04/A05 | Pianificato | Azioni Android tramite API/intent autorizzati, con alternativa manuale; niente root, privilegi impliciti o uso PC | Accesso oltre i permessi o a schermate protette |
+| DOT-A10 | P1 | A05, D, E | Pianificato | UI integrata, attività e diagnostica; chiamata in-app offline con arresto/interruzione e rilascio del microfono; misure di latenza, RAM e batteria | ANR/OOM, calore, perdita di continuità audio |
+| DOT-A11 | Opz. | A04, A08 | Futuro opzionale | Connettori Android isolati, spenti di default e revocabili; test che il nucleo non usi la rete senza consenso | Trasmissioni silenziose; non blocca Android offline |
+| DOT-A12 | P0 | A01–A10, gate di sicurezza e Honor | In attesa | Test automatici e su Honor per migrazioni, ripristino, modalità aereo, chiamata e workflow; evidenze, limiti dichiarati e approvazione separata per eventuale pubblicazione | Confondere build, emulatore e dispositivo reale |
+
+### Evidenze preliminari da riusare
+
+- **Chat/voce:** `SessionCoordinator` coordina chat e voce. Il [test di passaggio chat–voce](https://github.com/umikasaiii/Jarvis-/actions/runs/47500804016) ha usato il coordinatore reale con motori simulati. Non dimostra chiamata continua, latenza o qualità audio sull'Honor.
+- **Persistenza e scheduler:** `JarvisDatabase` (Room v15 sul ramo ispezionato) contiene memoria conversazionale e task; `AssistantTaskWorker` usa WorkManager. Sono basi da verificare per obiettivi e job multi-step, non prova del loro completamento.
+- **Documenti e ricerca:** `DocumentImportManager` gestisce l'importazione; la [ripresa ZIM](https://github.com/umikasaiii/Jarvis-/actions/runs/47523028277) è verificata con fixture su emulatore. Non prova qualità del modello locale o agenti specializzati.
+- **Recupero e sicurezza:** `BackupRepository` è il punto di partenza; [restore incrementale con archivio di prova](https://github.com/umikasaiii/Jarvis-/actions/runs/47446221428) verificato su emulatore. Resta da qualificare la migrazione DOT, la revoca durante un job e il ripristino su installazione pulita.
+- **Prossima verifica ammessa:** audit completo dei componenti esistenti e matrice capacità → implementazione → evidenza, senza anticipare J01. I modelli esatti, la compatibilità e i limiti hardware restano da accertare; nessun modello futuro è un prerequisito.
+
+## JARVIS DOT — PC / Desktop Extension (futuro)
+
+Estensione separata nell'area I, **non in implementazione**: runtime e worker desktop, modelli più grandi, Computer Use e sincronizzazione cifrata con revoca e gestione conflitti. L'Android continua a operare con Core spento; ora si definiscono soltanto confini e versionamento quando necessari, senza dipendenze desktop nell'APK.
