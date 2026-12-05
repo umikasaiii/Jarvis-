@@ -119,8 +119,14 @@ class DailyReliabilityGuardTest {
     @Test fun restoreStillRefusesBeforeTouchingAnythingAndKeepsASafetyBackup() {
         val r = src("backup/BackupRepository.kt")
         listOf("archive_checksum", "safety_backup", "manifest_tampered", "compatibility").forEach { assertTrue(it, it in r) }
-        val safety = r.indexOf("val safetyBackup = runBackup()")
-        assertTrue(safety > 0 && r.indexOf("RestoreStaging.cleanup(stagingRoot)", safety) > safety) // staging/cutover only after the safety backup
+        val archive = r.indexOf("val unverifiable = sources.filterNot { verifyArchive(it) }")
+        val safety = r.indexOf("val safetyBackup = runBackup(pruneAfterWrite = false)")
+        assertTrue("Verify the source before taking a safety snapshot", archive >= 0 && safety > archive)
+        val abort = r.indexOf("if (safetyBackup == null)", safety)
+        val stage = r.indexOf("RestoreStaging.cleanup(stagingRoot)", safety)
+        assertTrue("A safety snapshot must succeed before staging/cutover", abort > safety && stage > abort)
+        assertTrue("Normal backups still enable retention", "runBackup(): BackupManifest? = runBackup(pruneAfterWrite = true)" in r)
+        assertTrue("Retention is conditional", Regex("""if \(pruneAfterWrite\) \{\s+applyRetention\(\)""").containsMatchIn(r))
     }
 
     @Test fun thereIsNoCloudNoCorePcAndNoNewAndroidPrivilegeInTheNewReliabilityCode() {
