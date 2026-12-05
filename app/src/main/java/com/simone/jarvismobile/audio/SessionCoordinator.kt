@@ -152,6 +152,12 @@ internal class ChatTestSeam(
     val report: com.simone.jarvismobile.core.knowledge.RetrievalReport? = null,
 )
 
+/** Swaps the audio endpoints only for emulator integration tests. Null in production. */
+internal class VoiceTestSeam(
+    val transcribe: suspend () -> SttResult,
+    val speak: suspend (String) -> Unit,
+)
+
 /**
  * Owns the conversation and is the single source of truth the UI observes:
  * listen → transcribe → LLM answer → speak, driving the shared
@@ -390,6 +396,7 @@ class SessionCoordinator @Inject constructor(
     val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
 
     @Volatile internal var testSeam: ChatTestSeam? = null
+    @Volatile internal var voiceTestSeam: VoiceTestSeam? = null
     /** Instrumented tests only: the singleton personal-memory index the production chat path queries. */
     internal val memoryIndex: MemoryIndex get() = memory
 
@@ -681,7 +688,7 @@ class SessionCoordinator @Inject constructor(
         while (true) {
             voiceDiagnostics.beginTurn(followUpIndex = turn)
             voiceDiagnostics.markSttStarted()
-            val sttResult = transcribeWithSpeechBoundaries()
+            val sttResult = voiceTestSeam?.transcribe?.invoke() ?: transcribeWithSpeechBoundaries()
             voiceDiagnostics.markSttFinal()
             val spoke = processTurn(sttResult, isFollowUp = turn > 0)
             if (!spoke) return // a terminal/no-speech outcome was handled inside
@@ -3001,6 +3008,7 @@ class SessionCoordinator @Inject constructor(
      * either way), so it can never attribute a late event to a later turn.
      */
     private suspend fun speakOut(text: String) {
+        voiceTestSeam?.let { it.speak(text); return }
         if (tts.ensureReady()) {
             val spoken = expressiveText(text)
             val invocationId = UUID.randomUUID().toString()

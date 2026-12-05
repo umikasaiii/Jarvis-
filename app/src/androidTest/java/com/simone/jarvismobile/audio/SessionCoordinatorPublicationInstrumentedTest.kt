@@ -1,20 +1,26 @@
 package com.simone.jarvismobile.audio
 
+import android.Manifest
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertNull
 import com.simone.jarvismobile.background.AssistantTaskWorker
 import com.simone.jarvismobile.core.knowledge.Evidence
 import com.simone.jarvismobile.core.knowledge.EvidenceStrength
 import com.simone.jarvismobile.core.knowledge.KnowledgeChunk
 import com.simone.jarvismobile.core.knowledge.ScoredChunk
+import com.simone.jarvismobile.core.state.ConversationState
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -120,6 +126,55 @@ class SessionCoordinatorPublicationInstrumentedTest {
         release.complete(Unit)
         delay(1_500)
         assertFalse("a cancelled generation published its answer", coordinator.messages.value.any { !it.fromUser && "Madrid" in it.text })
+    }
+
+    @Test fun stoppingVoiceReleasesChatAndAllowsAVoiceRestart() = runBlocking {
+        val device = InstrumentationRegistry.getInstrumentation()
+        device.uiAutomation.grantRuntimePermission(device.targetContext.packageName, Manifest.permission.RECORD_AUDIO)
+        val entered = CompletableDeferred<Unit>()
+        val waitingForText = CompletableDeferred<Unit>()
+        val spoken = CompletableDeferred<String>()
+        val question = "Qual è la capitale del Portogallo?"
+        seam {
+            waitingForText.complete(Unit)
+            "La capitale del Portogallo è Lisbona."
+        }
+        coordinator.voiceTestSeam = VoiceTestSeam(
+            transcribe = { entered.complete(Unit); awaitCancellation() },
+            speak = { error("A stopped voice session must not speak") },
+        )
+        try {
+            withTimeout(60_000) {
+                coordinator.startSession()
+                entered.await()
+                assertEquals(ConversationState.Listening, coordinator.state.value)
+                val written = async(start = CoroutineStart.UNDISPATCHED) {
+                    coordinator.processQueuedText("handoff-${System.nanoTime()}", question)
+                }
+                assertFalse(waitingForText.isCompleted)
+                coordinator.cancel()
+                assertTrue(written.await()?.contains("Lisbona") == true)
+                assertTrue(waitingForText.isCompleted)
+
+                var heard = false
+                coordinator.voiceTestSeam = VoiceTestSeam(
+                    transcribe = {
+                        if (heard) SttResult.NoSpeech else {
+                            heard = true
+                            SttResult.Text(question)
+                        }
+                    },
+                    speak = { spoken.complete(it) },
+                )
+                coordinator.startSession()
+                assertTrue(spoken.await().contains("Lisbona"))
+                coordinator.state.first { it == ConversationState.Idle }
+                assertEquals(2, coordinator.messages.value.count { !it.fromUser && "Lisbona" in it.text })
+            }
+        } finally {
+            coordinator.cancel()
+            coordinator.voiceTestSeam = null
+        }
     }
 
     @Test fun aSupportedAnswerFromAPartialSearchSaysSoAndACompleteOneDoesNot() {
