@@ -49,6 +49,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +72,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.simone.jarvismobile.R
 import com.simone.jarvismobile.audio.ChatFocus
@@ -226,6 +230,41 @@ fun JarvisChatWindow(
         }
     }
 
+    // A user-started call is scoped to the visible chat. Do not retain the mic
+    // when the app is backgrounded or the user navigates away.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var dotCallRequested by remember { mutableStateOf(false) }
+    var dotMicDenied by remember { mutableStateOf(false) }
+    fun beginDotCall() {
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) ||
+            !viewModel.state.value.isRestingLike() || viewModel.composerBusy.value || dotCallRequested) return
+        dotMicDenied = false
+        dotCallRequested = true
+        viewModel.onTalkPressed()
+    }
+    fun endOwnedDotCall() {
+        if (!dotCallRequested) return
+        dotCallRequested = false
+        viewModel.onCancel()
+    }
+    val dotPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        micGranted = granted
+        if (granted) beginDotCall() else dotMicDenied = true
+    }
+    DisposableEffect(lifecycle, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) endOwnedDotCall()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            endOwnedDotCall()
+        }
+    }
+    LaunchedEffect(state) {
+        if (state.isRestingLike()) dotCallRequested = false
+    }
+
     val status = statusFor(state)
 
     Box(Modifier.fillMaxSize()) {
@@ -281,6 +320,25 @@ fun JarvisChatWindow(
                     onCancel = viewModel::onCancelDocument,
                 )
             }
+
+            if (dotMicDenied) {
+                Text("Consenti l’accesso al microfono per avviare la chiamata.", color = Coral,
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            DotCallControls(
+                state = state,
+                callActive = dotCallRequested || !state.isRestingLike(),
+                canStart = !composerBusy,
+                onStart = {
+                    if (viewModel.hasRecordPermission()) beginDotCall()
+                    else dotPermission.launch(Manifest.permission.RECORD_AUDIO)
+                },
+                onInterrupt = viewModel::onInterruptAndTalk,
+                onEnd = {
+                    dotCallRequested = false
+                    viewModel.onCancel()
+                },
+            )
 
             ChatModePicker(current = chatFocus, onSelect = { chatFocus = it })
 
