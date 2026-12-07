@@ -151,6 +151,7 @@ Su autorizzazione dell'utente, il limite storico **30 macro-step** (§65.7 del M
 - **Musica offline in stile Spotify** (7 dicembre 2026): voce finale da valutare **dopo l’integrazione di File Studio in JARVIS**. Struttura da definire; solo in lista, nessuna implementazione.
 - **Audiolibri e podcast offline**: proposta da rivedere, insieme a Musica offline, come possibile estensione del lettore per file locali.
 - **Diario moto offline**: proposta da rivedere insieme a Musica offline, per tracce GPX, chilometraggio e manutenzione, senza duplicare Organic Maps.
+- **Galleria foto offline con AI leggera**: proposta da valutare a fine progetto. Ricerca nelle foto selezionate sia per testo OCR sia per oggetti riconosciuti da un modello locale; struttura da definire, nessuna implementazione.
 
 Queste aggiunte non cambiano il totale di 50 macro-step. Non sono ancora implementate o collaudate.
 
