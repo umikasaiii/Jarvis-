@@ -148,6 +148,7 @@ Su autorizzazione dell'utente, il limite storico **30 macro-step** (§65.7 del M
 - [File Studio](FILE_STUDIO_ROADMAP_ADDENDUM.md): modulo offline pianificato e richiesto nel completamento finale, non nella Beta corrente. Rientra in E01/E03, con accettazione in E04, riutilizzando importazione e protezione dati esistenti.
 - [JARVIS DOT — Android Autonomous Personal Agent](PROJECT_FINAL_OFFLINE_ASSISTANT.md): ultimo blocco pianificato sotto J01, con sotto-step DOT-A00–A12, chiamata in-app continua e interrompibile, memoria, tutor e compiti locali. L’audit preliminare può procedere; l’implementazione resta soggetta ai gate post-release. Non blocca la Beta e non richiede Core PC.
 - [JARVIS DOT — PC / Desktop Extension](PROJECT_FINAL_OFFLINE_ASSISTANT.md#jarvis-dot--pc--desktop-extension-futuro): estensione futura e opzionale nell’area I, separata dall’Android e non in implementazione.
+- **Musica offline in stile Spotify** (7 dicembre 2026): voce finale da valutare **dopo l’integrazione di File Studio in JARVIS**. Struttura da definire; solo in lista, nessuna implementazione.
 
 Queste aggiunte non cambiano il totale di 50 macro-step. Non sono ancora implementate o collaudate.
 
