@@ -149,6 +149,8 @@ Su autorizzazione dell'utente, il limite storico **30 macro-step** (§65.7 del M
 - [JARVIS DOT — Android Autonomous Personal Agent](PROJECT_FINAL_OFFLINE_ASSISTANT.md): ultimo blocco pianificato sotto J01, con sotto-step DOT-A00–A12, chiamata in-app continua e interrompibile, memoria, tutor e compiti locali. L’audit preliminare può procedere; l’implementazione resta soggetta ai gate post-release. Non blocca la Beta e non richiede Core PC.
 - [JARVIS DOT — PC / Desktop Extension](PROJECT_FINAL_OFFLINE_ASSISTANT.md#jarvis-dot--pc--desktop-extension-futuro): estensione futura e opzionale nell’area I, separata dall’Android e non in implementazione.
 - **Musica offline in stile Spotify** (7 dicembre 2026): voce finale da valutare **dopo l’integrazione di File Studio in JARVIS**. Struttura da definire; solo in lista, nessuna implementazione.
+- **Audiolibri e podcast offline**: proposta da rivedere, insieme a Musica offline, come possibile estensione del lettore per file locali.
+- **Diario moto offline**: proposta da rivedere insieme a Musica offline, per tracce GPX, chilometraggio e manutenzione, senza duplicare Organic Maps.
 
 Queste aggiunte non cambiano il totale di 50 macro-step. Non sono ancora implementate o collaudate.
 
